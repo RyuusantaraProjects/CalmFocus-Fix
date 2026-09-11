@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">CalmFocus</string>
+    <string name="accessibility_service_description">Mendeteksi pembukaan aplikasi terlarang dan domain yang dibatasi secara real-time untuk menampilkan layar jeda mindful.</string>
+</resources>
