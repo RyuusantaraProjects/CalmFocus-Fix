@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,6 +85,7 @@ import com.example.ui.theme.ColorTextPrimary
 import com.example.ui.theme.ColorTextSecondary
 import com.example.ui.theme.ColorTextTertiary
 import com.example.ui.viewmodel.CalmViewModel
+import com.example.data.manager.minuteOfDay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,6 +93,7 @@ import kotlinx.coroutines.launch
 fun BlocklistScreen(
     viewModel: CalmViewModel
 ) {
+    val guard = rememberPinGuard(viewModel)
     val rules by viewModel.rules.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val filterPill by viewModel.ruleFilter.collectAsState()
@@ -204,7 +208,7 @@ fun BlocklistScreen(
                     }
 
                     Button(
-                        onClick = { showSetupPinDialog = true },
+                        onClick = { guard { showSetupPinDialog = true } },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (settings.hasSetupPin) ColorSurfaceContainer else ColorPrimary
                         ),
@@ -331,9 +335,9 @@ fun BlocklistScreen(
                 items(filteredRules, key = { it.id }) { rule ->
                     RuleCard(
                         rule = rule,
-                        onToggle = { viewModel.toggleRule(rule) },
+                        onToggle = { guard { viewModel.toggleRule(rule) } },
                         onDeleteClick = {
-                            viewModel.deleteRule(rule.id)
+                            guard { viewModel.deleteRule(rule.id) }
                         }
                     )
                 }
@@ -559,7 +563,7 @@ fun RuleCard(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = if (rule.type == "PERMANENT") "Permanen" else "Terjadwal",
+                            text = if (rule.dailyLimitMinutes > 0) "Kuota" else if (rule.type == "PERMANENT") "Permanen" else "Terjadwal",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = if (rule.type == "PERMANENT") ColorPrimary else ColorSuccessSage,
                             fontWeight = FontWeight.Bold
@@ -571,7 +575,7 @@ fun RuleCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (rule.type == "SCHEDULED") "${rule.startHour} - ${rule.endHour} (Sen-Jum)" else "Blokir 24 Jam",
+                        text = if (rule.dailyLimitMinutes > 0) rule.dailyLimitMinutes.toString() + " menit / hari" else if (rule.type == "SCHEDULED") "${rule.startHour} - ${rule.endHour} (Sen-Jum)" else "Blokir 24 Jam",
                         style = MaterialTheme.typography.labelSmall,
                         color = ColorTextSecondary
                     )
@@ -625,6 +629,7 @@ fun AddWebsiteSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 20.dp)
             .testTag("add_website_sheet")
     ) {
@@ -751,14 +756,14 @@ fun AddWebsiteSheetContent(
                 OutlinedTextField(
                     value = startHour,
                     onValueChange = { startHour = it },
-                    label = { Text("Jam Mulai") },
+                    label = { Text("Mulai (HH:mm)") },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp)
                 )
                 OutlinedTextField(
                     value = endHour,
                     onValueChange = { endHour = it },
-                    label = { Text("Jam Selesai") },
+                    label = { Text("Selesai (HH:mm)") },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp)
                 )
@@ -801,7 +806,9 @@ fun AddWebsiteSheetContent(
             onClick = {
                 onSave(rawDomain, selectedType, selectedCategory, startHour, endHour, "1,2,3,4,5")
             },
-            enabled = rawDomain.isNotBlank(),
+            enabled = com.example.data.manager.domainOf(rawDomain) != null &&
+                (selectedType != "SCHEDULED" || (minuteOfDay(startHour) != null &&
+                    minuteOfDay(endHour) != null && minuteOfDay(startHour) != minuteOfDay(endHour))),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
@@ -885,7 +892,7 @@ fun PinVerificationDialog(
                                 val next = enteredPin + digit
                                 enteredPin = next
                                 if (next.length == 6) {
-                                    scope.launch {
+                                    scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                         val ok = viewModel.verifyPin(next)
                                         if (ok) {
                                             onPinValid()
@@ -917,4 +924,23 @@ fun PinVerificationDialog(
             }
         }
     }
+}
+
+@Composable
+fun rememberPinGuard(viewModel: CalmViewModel): (() -> Unit) -> Unit {
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    if (pending != null) {
+        PinVerificationDialog(
+            title = "Verifikasi PIN",
+            subtitle = "Masukkan PIN untuk melanjutkan perubahan.",
+            onPinValid = {
+                val action = pending
+                pending = null
+                action?.invoke()
+            },
+            onDismiss = { pending = null },
+            viewModel = viewModel
+        )
+    }
+    return { action -> pending = action }
 }

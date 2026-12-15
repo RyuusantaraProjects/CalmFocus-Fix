@@ -156,8 +156,7 @@ fun SetupPinScreen(
                         errorMessage = ""
                         if (confirmPin.length == 6) {
                             if (confirmPin == firstPin) {
-                                viewModel.saveNewPin(confirmPin)
-                                onPinSetupComplete()
+                                viewModel.saveNewPin(confirmPin, onPinSetupComplete)
                             } else {
                                 errorMessage = "PIN tidak cocok. Silakan coba lagi."
                                 confirmPin = ""

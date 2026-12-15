@@ -1,6 +1,12 @@
 package com.example
 
 import android.content.Intent
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -82,7 +88,7 @@ sealed class NavRoute(val route: String) {
     object EmergencyBypass : NavRoute("emergency_bypass")
     object ZenLock : NavRoute("zen_lock/{targetName}/{lockType}") {
         fun createRoute(targetName: String, lockType: String = "AUTO") =
-            "zen_lock/${java.net.URLEncoder.encode(targetName, "UTF-8")}/$lockType"
+            "zen_lock/${android.net.Uri.encode(targetName)}/$lockType"
     }
     object SystemState : NavRoute("system_state")
 }
@@ -112,6 +118,15 @@ class MainActivity : ComponentActivity() {
             CalmFocusTheme {
                 val viewModel: CalmViewModel = viewModel()
                 val navController = rememberNavController()
+                LaunchedEffect(viewModel) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        viewModel.refreshPermissions()
+                        while (true) {
+                            viewModel.refreshStats()
+                            delay(60000)
+                        }
+                    }
+                }
 
                 androidx.compose.runtime.LaunchedEffect(zenLockTrigger.value) {
                     val payload = zenLockTrigger.value
@@ -141,7 +156,10 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra("SHOW_ZEN_LOCK", false) == true) {
             val target = intent.getStringExtra("TARGET_NAME") ?: "Situs / Aplikasi"
             val type = intent.getStringExtra("LOCK_TYPE") ?: "AUTO"
-            zenLockTrigger.value = ZenLockPayload(target, type)
+            intent.removeExtra("SHOW_ZEN_LOCK")
+            if (type in setOf("APP_LIMIT", "APP_BLOCK", "WEBSITE_BLOCK") && target.isNotBlank()) {
+                zenLockTrigger.value = ZenLockPayload(target, type)
+            }
         }
     }
 }
@@ -151,6 +169,12 @@ fun CalmFocusAppNavigation(
     navController: NavHostController,
     viewModel: CalmViewModel
 ) {
+    val scope = rememberCoroutineScope()
+    fun finishSetup() {
+        viewModel.finishSetup {
+            navController.navigate(NavRoute.Main.route) { popUpTo(0) { inclusive = true } }
+        }
+    }
     NavHost(
         navController = navController,
         startDestination = NavRoute.Splash.route,
@@ -159,8 +183,11 @@ fun CalmFocusAppNavigation(
         composable(NavRoute.Splash.route) {
             SplashScreen(
                 onTimeout = {
-                    navController.navigate(NavRoute.Onboarding.route) {
-                        popUpTo(NavRoute.Splash.route) { inclusive = true }
+                    scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                        val route = if (viewModel.resumeSession()) NavRoute.Main else NavRoute.Onboarding
+                        navController.navigate(route.route) {
+                            popUpTo(NavRoute.Splash.route) { inclusive = true }
+                        }
                     }
                 }
             )
@@ -169,31 +196,31 @@ fun CalmFocusAppNavigation(
         composable(NavRoute.Onboarding.route) {
             OnboardingScreen(
                 onRegisterClick = {
-                    navController.navigate(NavRoute.Auth.route)
+                    navController.navigate("auth?login=false")
                 },
                 onLoginClick = {
-                    navController.navigate(NavRoute.Auth.route)
+                    navController.navigate("auth?login=true")
                 },
                 onGuestModeClick = {
-                    viewModel.setGuestMode(true)
-                    navController.navigate(NavRoute.Permissions.route)
+                    viewModel.setGuestMode(true) { navController.navigate(NavRoute.Permissions.route) }
                 }
             )
         }
 
-        composable(NavRoute.Auth.route) {
+        composable("auth?login={login}") { entry ->
             RegisterLoginScreen(
                 viewModel = viewModel,
-                initialTabIsLogin = false,
+                initialTabIsLogin = entry.arguments?.getString("login") == "true",
                 onAuthSuccess = {
                     navController.navigate(NavRoute.Permissions.route) {
-                        popUpTo(NavRoute.Auth.route) { inclusive = true }
+                        popUpTo("auth?login={login}") { inclusive = true }
                     }
                 },
                 onGuestSuccess = {
-                    viewModel.setGuestMode(true)
-                    navController.navigate(NavRoute.Permissions.route) {
-                        popUpTo(NavRoute.Auth.route) { inclusive = true }
+                    viewModel.setGuestMode(true) {
+                        navController.navigate(NavRoute.Permissions.route) {
+                            popUpTo("auth?login={login}") { inclusive = true }
+                        }
                     }
                 }
             )
@@ -203,9 +230,8 @@ fun CalmFocusAppNavigation(
             PermissionsScreen(
                 viewModel = viewModel,
                 onProceed = {
-                    navController.navigate(NavRoute.Main.route) {
-                        popUpTo(NavRoute.Permissions.route) { inclusive = true }
-                    }
+                    if (viewModel.settings.value.hasSetupPin) finishSetup()
+                    else navController.navigate(NavRoute.SetupPin.route)
                 }
             )
         }
@@ -214,7 +240,8 @@ fun CalmFocusAppNavigation(
             SetupPinScreen(
                 viewModel = viewModel,
                 onPinSetupComplete = {
-                    navController.popBackStack()
+                    if (navController.previousBackStackEntry?.destination?.route == NavRoute.Permissions.route) finishSetup()
+                    else navController.popBackStack()
                 }
             )
         }
@@ -233,8 +260,8 @@ fun CalmFocusAppNavigation(
                     }
                 },
                 onLogout = {
-                    navController.navigate(NavRoute.Auth.route) {
-                        popUpTo(NavRoute.Main.route) { inclusive = true }
+                    navController.navigate("auth?login=true") {
+                        if (!viewModel.isGuestMode.value) popUpTo(NavRoute.Main.route) { inclusive = true }
                     }
                 }
             )
@@ -259,10 +286,10 @@ fun CalmFocusAppNavigation(
             EmergencyBypassScreen(
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
-                onBypassApproved = {
-                    navController.navigate(NavRoute.Main.route) {
-                        popUpTo(NavRoute.Main.route) { inclusive = false }
-                    }
+                onBypassApproved = { minutes ->
+                    val target = navController.previousBackStackEntry?.arguments?.getString("targetName")
+                    if (target != null) viewModel.allowTemporaryAccess(target, minutes)
+                    navController.navigate(NavRoute.Main.route) { popUpTo(0) { inclusive = true } }
                 }
             )
         }
@@ -270,11 +297,7 @@ fun CalmFocusAppNavigation(
         composable(NavRoute.ZenLock.route) { backStackEntry ->
             val rawTarget = backStackEntry.arguments?.getString("targetName") ?: "Situs / Aplikasi"
             val rawLockType = backStackEntry.arguments?.getString("lockType") ?: "AUTO"
-            val decodedTarget = try {
-                java.net.URLDecoder.decode(rawTarget, "UTF-8")
-            } catch (_: Exception) {
-                rawTarget
-            }
+            val decodedTarget = rawTarget
 
             ZenLockScreenOverlay(
                 viewModel = viewModel,

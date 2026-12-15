@@ -1,6 +1,12 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import com.example.data.manager.*
+import com.example.data.repository.Pin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.map
+import androidx.room.withTransaction
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +18,7 @@ import com.example.data.firebase.FirebaseAuthManager
 import com.example.data.firebase.FirebaseAuthResult
 import com.example.data.firebase.FirebaseUserSession
 import com.example.service.PermissionUtils
+import com.example.service.ReminderJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,15 +61,60 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
     private val _isGuestMode = MutableStateFlow(false)
     val isGuestMode: StateFlow<Boolean> = _isGuestMode.asStateFlow()
 
-    val rules: StateFlow<List<RuleEntity>> = repository.allRules
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val app = application as CalmFocusApplication
+    private val tracker = DeviceScreenTimeManager(app)
+    private val prefs = app.getSharedPreferences("protection", Context.MODE_PRIVATE)
+    val history = MutableStateFlow<List<UsageDay>>(emptyList())
+    val installed = MutableStateFlow<Map<String, String>>(emptyMap())
+    val schedules = MutableStateFlow(prefs.getStringSet("schedules", null).orEmpty().toSet())
+
+    fun setSchedule(id: String, enabled: Boolean) {
+        val next = if (enabled) schedules.value + id else schedules.value - id
+        prefs.edit().putStringSet("schedules", next).apply()
+        schedules.value = next
+    }
+
+    suspend fun refreshStats() = withContext(Dispatchers.IO) {
+        installed.value = tracker.installedApps()
+        history.value = tracker.snapshot(30)
+    }
+
+    val rules = combine(repository.allRules, history, installed) { rules, days, apps ->
+        rules.map { rule ->
+            if (!rule.isQuota) rule.copy(dailyLimitMinutes = 0)
+            else {
+                val pkg = rule.packageName.ifBlank { tracker.resolve(rule.domain, apps).orEmpty() }
+                rule.copy(packageName = pkg, usedMinutesToday = days.lastOrNull()?.minutes?.get(pkg) ?: 0)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val logs: StateFlow<List<AccessLogEntity>> = repository.recentLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val settings: StateFlow<AppSettingsEntity> = repository.settingsFlow
-        .combine(MutableStateFlow(AppSettingsEntity())) { s, default -> s ?: default }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettingsEntity())
+        .map { it ?: AppSettingsEntity() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettingsEntity())
+
+    suspend fun resumeSession(): Boolean {
+        val saved = repository.getSettings()
+        ReminderJob.sync(app, saved)
+        if (saved.pinHash == "123456") {
+            repository.updateSettings(saved.copy(pinHash = "", hasSetupPin = false))
+            return false
+        }
+        _isGuestMode.value = !saved.isRegistered
+        return saved.hasCompletedOnboarding && saved.hasSetupPin &&
+            (firebaseAuthManager.isUserLoggedIn() || saved.userEmail == "tamu@calmfocus.local")
+    }
+
+    fun finishSetup(done: () -> Unit) {
+        viewModelScope.launch {
+            repository.updateSettings(repository.getSettings().copy(
+                hasCompletedOnboarding = true, hasGrantedPermissions = permissionsState.value.allGranted))
+            done()
+        }
+    }
 
     private val _selectedTab = MutableStateFlow(MainTab.HOME)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
@@ -89,7 +141,7 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
     private var breathingJob: Job? = null
 
     // Emergency Bypass Cooling Timer (15 mins = 900 seconds)
-    private val _bypassSecondsLeft = MutableStateFlow(868) // 14:28 as in screenshot
+    private val _bypassSecondsLeft = MutableStateFlow(900)
     val bypassSecondsLeft: StateFlow<Int> = _bypassSecondsLeft.asStateFlow()
     private var bypassJob: Job? = null
 
@@ -102,6 +154,8 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshPermissions()
+        val until = prefs.getLong("pinLockUntil", 0)
+        if (until > System.currentTimeMillis()) startPinLockout(until)
     }
 
     fun selectTab(tab: MainTab) {
@@ -125,27 +179,16 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    // Interactive toggle to simulate granted permissions for testing inside emulator
-    fun togglePermissionSimulated(type: String) {
-        val current = _permissionsState.value
-        _permissionsState.value = when (type) {
-            "accessibility" -> current.copy(hasAccessibility = !current.hasAccessibility)
-            "overlay" -> current.copy(hasOverlay = !current.hasOverlay)
-            "usage" -> current.copy(hasUsageStats = !current.hasUsageStats)
-            else -> current
-        }
-    }
-
     fun toggleFocusMode() {
         viewModelScope.launch {
-            val current = settings.value
+            val current = repository.getSettings()
             val updated = current.copy(isFocusModeActive = !current.isFocusModeActive)
             repository.updateSettings(updated)
             repository.logAccess(
                 target = if (updated.isFocusModeActive) "Mode Fokus Diaktifkan" else "Mode Fokus Dinonaktifkan",
                 category = "Sistem",
                 wasBlocked = false,
-                savedMinutes = if (updated.isFocusModeActive) 60 else 0,
+                savedMinutes = 0,
                 note = "Ritme ketenangan disesuaikan"
             )
         }
@@ -179,21 +222,16 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
         activeDays: String
     ) {
         viewModelScope.launch {
-            // Regex clean domain: remove https://, http://, www., trailing slash & paths
-            val cleanDomain = rawDomain.trim()
-                .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("^www\\.", RegexOption.IGNORE_CASE), "")
-                .split("/")[0]
-
+            val cleanDomain = domainOf(rawDomain) ?: return@launch
             val newRule = RuleEntity(
                 id = UUID.randomUUID().toString(),
-                domain = cleanDomain.ifEmpty { "custom-site.com" },
+                domain = cleanDomain,
                 type = type,
                 category = category,
                 startHour = startHour,
                 endHour = endHour,
                 activeDays = activeDays,
-                dailyLimitMinutes = if (type == "PERMANENT") 0 else 45,
+                dailyLimitMinutes = 0,
                 requiresAdminPin = true,
                 isActive = true
             )
@@ -202,7 +240,7 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
                 target = "$cleanDomain ditambahkan ke proteksi",
                 category = category,
                 wasBlocked = false,
-                savedMinutes = 30,
+                savedMinutes = 0,
                 note = "Aturan proteksi aktif"
             )
         }
@@ -214,14 +252,14 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
         category: String = "Sosial"
     ) {
         viewModelScope.launch {
-            val cleanName = appName.trim().lowercase(Locale.ROOT)
-            val domainKey = if (cleanName.contains(".")) cleanName else "$cleanName.app"
-
-            // Check if rule already exists for this app
-            val existing = rules.value.firstOrNull { it.domain.equals(domainKey, ignoreCase = true) || it.domain.equals(cleanName, ignoreCase = true) }
+            val pkg = tracker.resolve(appName.trim(), installed.value) ?: return@launch
+            val domainKey = installed.value[pkg] ?: appName.trim()
+            val existing = rules.value.firstOrNull { it.isQuota && it.packageName == pkg }
             if (existing != null) {
                 repository.insertRule(
                     existing.copy(
+                        packageName = pkg,
+                        category = category,
                         dailyLimitMinutes = limitMinutes,
                         isActive = true
                     )
@@ -230,6 +268,7 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
                 val newRule = RuleEntity(
                     id = UUID.randomUUID().toString(),
                     domain = domainKey,
+                    packageName = pkg,
                     type = "SCHEDULED",
                     category = category,
                     startHour = "00:00",
@@ -246,7 +285,7 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
                 target = "Batas Kuota $appName ($limitMinutes m/hari)",
                 category = category,
                 wasBlocked = false,
-                savedMinutes = limitMinutes,
+                savedMinutes = 0,
                 note = "Batas waktu aplikasi diaktifkan"
             )
         }
@@ -255,53 +294,54 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun verifyPin(pin: String): Boolean {
         if (_pinLockoutSeconds.value > 0) return false
 
-        val valid = repository.verifyPin(pin)
+        val valid = withContext(Dispatchers.Default) { repository.verifyPin(pin) }
         if (valid) {
             _pinAttempts.value = 0
             return true
         } else {
             _pinAttempts.value += 1
             if (_pinAttempts.value >= 3) {
-                startPinLockout(900) // 15 mins
+                startPinLockout(System.currentTimeMillis() + 900000L)
             }
             return false
         }
     }
 
-    private fun startPinLockout(seconds: Int) {
+    private fun startPinLockout(until: Long) {
         lockoutJob?.cancel()
-        _pinLockoutSeconds.value = seconds
+        prefs.edit().putLong("pinLockUntil", until).apply()
         lockoutJob = viewModelScope.launch {
-            while (_pinLockoutSeconds.value > 0) {
-                delay(1000)
-                _pinLockoutSeconds.value -= 1
+            while (true) {
+                val remaining = (until - System.currentTimeMillis()).coerceIn(0L, 900000L)
+                _pinLockoutSeconds.value = ((remaining + 999) / 1000).toInt()
+                if (remaining == 0L) break
+                delay(minOf(1000L, remaining))
             }
             _pinAttempts.value = 0
+            prefs.edit().remove("pinLockUntil").apply()
         }
     }
 
-    fun saveNewPin(newPin: String) {
+    fun saveNewPin(newPin: String, done: () -> Unit = {}) {
         viewModelScope.launch {
-            val current = settings.value
+            val hash = withContext(Dispatchers.Default) { Pin.hash(newPin) }
             repository.updateSettings(
-                current.copy(
-                    pinHash = newPin,
+                repository.getSettings().copy(
+                    pinHash = hash,
                     hasSetupPin = true
                 )
             )
+            done()
         }
     }
 
-    fun updateUserSettings(fullName: String, email: String, partnerName: String, partnerEmail: String) {
+    fun updatePartner(partnerName: String, partnerEmail: String) {
         viewModelScope.launch {
-            val current = settings.value
+            val current = repository.getSettings()
             repository.updateSettings(
                 current.copy(
-                    userFullName = fullName,
-                    userEmail = email,
                     partnerName = partnerName,
-                    partnerEmail = partnerEmail,
-                    isRegistered = true
+                    partnerEmail = partnerEmail
                 )
             )
         }
@@ -309,14 +349,14 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleBiometric(enabled: Boolean) {
         viewModelScope.launch {
-            val current = settings.value
+            val current = repository.getSettings()
             repository.updateSettings(current.copy(biometricEnabled = enabled))
         }
     }
 
     fun toggleNotification(type: String, enabled: Boolean) {
         viewModelScope.launch {
-            val current = settings.value
+            val current = repository.getSettings()
             val updated = when (type) {
                 "weekly" -> current.copy(weeklyReportsNotification = enabled)
                 "limit" -> current.copy(limitWarningNotification = enabled)
@@ -324,12 +364,13 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
                 else -> current
             }
             repository.updateSettings(updated)
+            ReminderJob.sync(app, updated)
         }
     }
 
     fun setAppearanceMode(mode: String) {
         viewModelScope.launch {
-            val current = settings.value
+            val current = repository.getSettings()
             repository.updateSettings(current.copy(themeMode = mode))
         }
     }
@@ -342,7 +383,7 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
         breathingJob = viewModelScope.launch {
             while (_breathingSecondsLeft.value > 0) {
                 val sec = _breathingSecondsLeft.value
-                val cycle = sec % 12
+                val cycle = (sec - 1) % 12
                 _breathingPhase.value = when {
                     cycle in 8..11 -> "Tarik Napas"
                     cycle in 4..7 -> "Tahan & Sadari"
@@ -362,13 +403,21 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
 
     // Emergency Bypass Flow
     fun startBypassCountdown() {
-        bypassJob?.cancel()
+        if (bypassJob?.isActive == true || _bypassSecondsLeft.value == 0) return
+        val end = android.os.SystemClock.elapsedRealtime() + 900000L
         bypassJob = viewModelScope.launch {
             while (_bypassSecondsLeft.value > 0) {
                 delay(1000)
-                _bypassSecondsLeft.value -= 1
+                val remaining = (end - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                _bypassSecondsLeft.value = ((remaining + 999) / 1000).toInt()
             }
         }
+    }
+
+    fun allowTemporaryAccess(target: String, minutes: Int) {
+        if (_bypassSecondsLeft.value != 0) return
+        prefs.edit().putLong("until:$target", System.currentTimeMillis() + minutes * 60000L).apply()
+        _bypassSecondsLeft.value = 900
     }
 
     fun cancelEmergencyBypass() {
@@ -379,17 +428,18 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
                 target = "Permintaan Bypass Dibatalkan",
                 category = "Pikiran Sadar",
                 wasBlocked = true,
-                savedMinutes = 30,
+                savedMinutes = 0,
                 note = "Memilih disiplin mandiri demi fokus"
             )
         }
     }
 
-    fun setGuestMode(enabled: Boolean) {
+    fun setGuestMode(enabled: Boolean, done: () -> Unit = {}) {
         _isGuestMode.value = enabled
         if (enabled) {
             viewModelScope.launch {
-                val current = settings.value
+                firebaseAuthManager.logout()
+                val current = repository.getSettings()
                 repository.updateSettings(
                     current.copy(
                         userFullName = "Tamu",
@@ -397,6 +447,7 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
                         isRegistered = false
                     )
                 )
+                done()
             }
         }
     }
@@ -429,12 +480,11 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _authLoading.value = true
             _authError.value = null
-            _isGuestMode.value = false
             val result = firebaseAuthManager.register(email, password, fullName)
             _authLoading.value = false
             when (result) {
                 is FirebaseAuthResult.Success -> {
-                    val current = settings.value
+                    val current = repository.getSettings()
                     repository.updateSettings(
                         current.copy(
                             userFullName = fullName.ifBlank { result.session.displayName },
@@ -468,12 +518,12 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _authLoading.value = true
             _authError.value = null
-            _isGuestMode.value = false
             val result = firebaseAuthManager.login(email, password)
             _authLoading.value = false
             when (result) {
                 is FirebaseAuthResult.Success -> {
-                    val current = settings.value
+                    _isGuestMode.value = false
+                    val current = repository.getSettings()
                     repository.updateSettings(
                         current.copy(
                             userFullName = result.session.displayName.ifBlank { current.userFullName },
@@ -507,7 +557,7 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
 
             // Update user registration status in local settings
             // KEEP rules, logs, and screen time intact in SQLite!
-            val current = settings.value
+            val current = repository.getSettings()
             repository.updateSettings(
                 current.copy(
                     isRegistered = false
@@ -525,32 +575,30 @@ class CalmViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun isUserLoggedIn(): Boolean {
-        return !_isGuestMode.value && (firebaseAuthManager.isUserLoggedIn() || settings.value.isRegistered)
+        return !_isGuestMode.value && firebaseAuthManager.isUserLoggedIn()
     }
 
-    fun resetAllData() {
+    fun resetAllData(done: () -> Unit) {
         viewModelScope.launch {
-            repository.updateSettings(
-                AppSettingsEntity(
-                    userFullName = "Pengguna Baru",
-                    userEmail = "",
-                    pinHash = "123456",
-                    isRegistered = false,
-                    hasCompletedOnboarding = false,
-                    hasGrantedPermissions = false,
-                    hasSetupPin = false,
-                    weeklyReportsNotification = false,
-                    limitWarningNotification = false,
-                    mindfulPauseNotification = false
-                )
-            )
-            repository.logAccess(
-                target = "Data & Riwayat Direset",
-                category = "Sistem",
-                wasBlocked = false,
-                savedMinutes = 0,
-                note = "Penyimpanan lokal dibersihkan"
-            )
+            firebaseAuthManager.logout()
+            app.database.withTransaction {
+                app.database.ruleDao().clearRules()
+                app.database.accessLogDao().clearLogs()
+                repository.updateSettings(AppSettingsEntity())
+            }
+            prefs.edit().clear().apply()
+            ReminderJob.sync(app, AppSettingsEntity())
+            schedules.value = emptySet()
+            _isGuestMode.value = false
+            _searchQuery.value = ""
+            _ruleFilter.value = "Semua"
+            lockoutJob?.cancel()
+            _pinLockoutSeconds.value = 0
+            _pinAttempts.value = 0
+            bypassJob?.cancel()
+            _bypassSecondsLeft.value = 900
+            stopBreathingBreak()
+            done()
         }
     }
 }

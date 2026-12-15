@@ -71,14 +71,20 @@ import com.example.ui.viewmodel.CalmViewModel
 fun EmergencyBypassScreen(
     viewModel: CalmViewModel,
     onBack: () -> Unit,
-    onBypassApproved: () -> Unit
+    onBypassApproved: (Int) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val settings by viewModel.settings.collectAsState()
     val secondsLeft by viewModel.bypassSecondsLeft.collectAsState()
 
     var selectedReason by remember { mutableStateOf("Kebutuhan Pekerjaan / Bisnis Mendesak") }
     var selectedDuration by remember { mutableStateOf("15 Menit") }
 
+    fun cancel() {
+        viewModel.cancelEmergencyBypass()
+        onBack()
+    }
+    androidx.activity.compose.BackHandler { cancel() }
     LaunchedEffect(Unit) {
         viewModel.startBypassCountdown()
     }
@@ -109,7 +115,7 @@ fun EmergencyBypassScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { cancel() }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Kembali",
@@ -305,7 +311,7 @@ fun EmergencyBypassScreen(
                                 color = ColorTextPrimary
                             )
                             Text(
-                                text = "Notifikasi akan dikirim ke ${settings.partnerEmail} untuk menjaga komitmen bersama.",
+                                text = if (settings.partnerEmail.isBlank()) "Mitra belum diatur." else "Konfirmasikan pengiriman di aplikasi email.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ColorTextSecondary
                             )
@@ -321,7 +327,25 @@ fun EmergencyBypassScreen(
                     .padding(vertical = 20.dp)
             ) {
                 Button(
-                    onClick = onBypassApproved,
+                    enabled = secondsLeft == 0,
+                    onClick = {
+                        if (settings.partnerEmail.isNotBlank()) {
+                            val mail = android.content.Intent(android.content.Intent.ACTION_SENDTO,
+                                android.net.Uri.fromParts("mailto", settings.partnerEmail, null)).apply {
+                                putExtra(android.content.Intent.EXTRA_SUBJECT, "Akses darurat CalmFocus")
+                                putExtra(android.content.Intent.EXTRA_TEXT, "$selectedReason • $selectedDuration")
+                            }
+                            try {
+                                context.startActivity(mail)
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                android.widget.Toast.makeText(context, "Aplikasi email tidak ditemukan.", android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        onBypassApproved(when (selectedDuration) {
+                        "1 Jam" -> 60
+                        "30 Menit" -> 30
+                        else -> 15
+                    }) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)

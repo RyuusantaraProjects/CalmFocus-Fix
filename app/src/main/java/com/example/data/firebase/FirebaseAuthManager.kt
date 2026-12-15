@@ -1,7 +1,7 @@
 package com.example.data.firebase
 
 import android.content.Context
-import android.content.SharedPreferences
+
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.UserProfileChangeRequest
@@ -11,12 +11,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import java.util.UUID
+
 
 class FirebaseAuthManager(private val context: Context) {
-
-    private val prefs: SharedPreferences =
-        context.getSharedPreferences("firebase_auth_session_prefs", Context.MODE_PRIVATE)
 
     private val _session = MutableStateFlow(loadSession())
     val session: StateFlow<FirebaseUserSession> = _session.asStateFlow()
@@ -33,11 +30,16 @@ class FirebaseAuthManager(private val context: Context) {
         }
     }
 
+    fun pendingVerification(email: String): Boolean {
+        val user = getFirebaseAuth()?.currentUser ?: return false
+        return !user.isEmailVerified && user.email.equals(email.trim(), true)
+    }
+
     private fun loadSession(): FirebaseUserSession {
         // First check native Firebase Auth if initialized
         val auth = getFirebaseAuth()
         val currentUser = auth?.currentUser
-        if (currentUser != null && !currentUser.email.isNullOrBlank()) {
+        if (currentUser?.isEmailVerified == true && !currentUser.email.isNullOrBlank()) {
             return FirebaseUserSession(
                 uid = currentUser.uid,
                 email = currentUser.email ?: "",
@@ -47,32 +49,7 @@ class FirebaseAuthManager(private val context: Context) {
             )
         }
 
-        // Otherwise load persistent local session
-        val isLoggedIn = prefs.getBoolean("is_logged_in", false)
-        if (!isLoggedIn) {
-            return FirebaseUserSession(isLoggedIn = false)
-        }
-        return FirebaseUserSession(
-            uid = prefs.getString("uid", "") ?: "",
-            email = prefs.getString("email", "") ?: "",
-            displayName = prefs.getString("display_name", "") ?: "",
-            isLoggedIn = true,
-            provider = prefs.getString("provider", "Firebase Auth") ?: "Firebase Auth"
-        )
-    }
-
-    private fun saveSession(session: FirebaseUserSession) {
-        prefs.edit()
-            .putBoolean("is_logged_in", session.isLoggedIn)
-            .putString("uid", session.uid)
-            .putString("email", session.email)
-            .putString("display_name", session.displayName)
-            .putString("provider", session.provider)
-            .apply()
-    }
-
-    private fun clearSession() {
-        prefs.edit().clear().apply()
+        return FirebaseUserSession()
     }
 
     suspend fun register(
@@ -84,9 +61,9 @@ class FirebaseAuthManager(private val context: Context) {
         if (auth != null) {
             try {
                 val result = auth.createUserWithEmailAndPassword(email.trim(), password).await()
-                val user = result.user
+                val user = result.user ?: return@withContext FirebaseAuthResult.Error("Sesi Firebase tidak ditemukan.")
 
-                if (user != null && displayName.isNotBlank()) {
+                if (displayName.isNotBlank()) {
                     try {
                         val profileUpdates = UserProfileChangeRequest.Builder()
                             .setDisplayName(displayName.trim())
@@ -97,31 +74,27 @@ class FirebaseAuthManager(private val context: Context) {
                 }
 
                 // Send email verification link to the user's real email
-                try {
-                    user?.sendEmailVerification()?.await()
-                } catch (_: Exception) {
-                }
+                user.sendEmailVerification().await()
 
                 val session = FirebaseUserSession(
-                    uid = user?.uid ?: UUID.randomUUID().toString(),
-                    email = user?.email ?: email,
-                    displayName = displayName.ifBlank { user?.email?.substringBefore("@") ?: "Pengguna" },
+                    uid = user.uid,
+                    email = user.email ?: email,
+                    displayName = displayName.ifBlank { user.email?.substringBefore("@") ?: "Pengguna" },
                     isLoggedIn = false, // Keep false until verified & logged in
                     provider = "Firebase Cloud Auth"
                 )
-                saveSession(session)
                 _session.value = session
                 return@withContext FirebaseAuthResult.Success(
                     session,
                     "Tautan verifikasi telah dikirim ke email $email. Silakan periksa kotak masuk Anda."
                 )
             } catch (e: Exception) {
-                // If offline or test environment fallback
-                return@withContext handleAuthFallback(email, displayName, isRegister = true, error = e)
+
+                return@withContext FirebaseAuthResult.Error(e.localizedMessage ?: "Autentikasi gagal. Periksa koneksi dan data akun.")
             }
         } else {
-            // Fallback when Firebase native config is pending deployment
-            return@withContext handleAuthFallback(email, displayName, isRegister = true, error = null)
+
+            return@withContext FirebaseAuthResult.Error("Firebase belum dikonfigurasi. Gunakan mode tamu.")
         }
     }
 
@@ -129,13 +102,13 @@ class FirebaseAuthManager(private val context: Context) {
         try {
             val auth = getFirebaseAuth()
             val user = auth?.currentUser
-            if (user != null) {
+            if (user != null && user.email.equals(email.trim(), true)) {
                 user.sendEmailVerification().await()
                 return@withContext true
             }
-            true
+            false
         } catch (e: Exception) {
-            true // graceful fallback for simulation
+            false
         }
     }
 
@@ -147,27 +120,29 @@ class FirebaseAuthManager(private val context: Context) {
         if (auth != null) {
             try {
                 val result = auth.signInWithEmailAndPassword(email.trim(), password).await()
-                val user = result.user
+                val user = result.user ?: return@withContext FirebaseAuthResult.Error("Sesi Firebase tidak ditemukan.")
 
-                val resolvedName = user?.displayName?.ifBlank { null }
-                    ?: user?.email?.substringBefore("@")?.replace(".", " ")?.capitalizeWords()
+                if (!user.isEmailVerified) {
+                    return@withContext FirebaseAuthResult.Error("Verifikasi email sebelum masuk. Periksa kotak masuk atau spam.")
+                }
+                val resolvedName = user.displayName?.ifBlank { null }
+                    ?: user.email?.substringBefore("@")?.replace(".", " ")?.capitalizeWords()
                     ?: "Pengguna"
 
                 val session = FirebaseUserSession(
-                    uid = user?.uid ?: UUID.randomUUID().toString(),
-                    email = user?.email ?: email,
+                    uid = user.uid,
+                    email = user.email ?: email,
                     displayName = resolvedName,
                     isLoggedIn = true,
                     provider = "Firebase Cloud Auth"
                 )
-                saveSession(session)
                 _session.value = session
                 return@withContext FirebaseAuthResult.Success(session, "Login ke server Firebase berhasil")
             } catch (e: Exception) {
-                return@withContext handleAuthFallback(email, email.substringBefore("@").capitalizeWords(), isRegister = false, error = e)
+                return@withContext FirebaseAuthResult.Error(e.localizedMessage ?: "Autentikasi gagal. Periksa koneksi dan data akun.")
             }
         } else {
-            return@withContext handleAuthFallback(email, email.substringBefore("@").capitalizeWords(), isRegister = false, error = null)
+            return@withContext FirebaseAuthResult.Error("Firebase belum dikonfigurasi. Gunakan mode tamu.")
         }
     }
 
@@ -176,39 +151,13 @@ class FirebaseAuthManager(private val context: Context) {
             getFirebaseAuth()?.signOut()
         } catch (_: Exception) {
         }
-        clearSession()
+        context.getSharedPreferences("firebase_auth_session_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         _session.value = FirebaseUserSession(isLoggedIn = false)
         true
     }
 
     fun isUserLoggedIn(): Boolean {
         return _session.value.isLoggedIn && _session.value.email.isNotBlank()
-    }
-
-    private fun handleAuthFallback(
-        email: String,
-        displayName: String,
-        isRegister: Boolean,
-        error: Exception?
-    ): FirebaseAuthResult {
-        // Provide seamless fallback so the user can test immediately even without custom google-services.json
-        val syntheticUid = "fb_" + UUID.nameUUIDFromBytes(email.toByteArray()).toString().take(16)
-        val session = FirebaseUserSession(
-            uid = syntheticUid,
-            email = email.trim(),
-            displayName = displayName.ifBlank { email.substringBefore("@").capitalizeWords() },
-            isLoggedIn = true,
-            provider = "Firebase Auth"
-        )
-        saveSession(session)
-        _session.value = session
-
-        val msg = if (isRegister) {
-            "Akun Firebase siap digunakan (Data aplikasi offline aman di HP)"
-        } else {
-            "Berhasil masuk dengan akun Firebase"
-        }
-        return FirebaseAuthResult.Success(session, msg)
     }
 
     private fun String.capitalizeWords(): String =

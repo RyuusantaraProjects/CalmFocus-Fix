@@ -174,47 +174,23 @@ fun ReportsScreen(
         return
     }
 
-    val currentMinutes = settings.currentScreenTimeMinutes
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val history by viewModel.history.collectAsState()
+    val apps by viewModel.installed.collectAsState()
+    val days = history.takeLast(listOf(1, 7, 30)[selectedTimeframe])
+    val period = listOf("Hari Ini", "7 Hari", "30 Hari")[selectedTimeframe]
+    val currentMinutes = days.sumOf { it.total }
     val todayHours = currentMinutes / 60f
-
-    val daysData = if (currentMinutes == 0) {
-        listOf(
-            Triple("Sen", 0f, "0j"),
-            Triple("Sel", 0f, "0j"),
-            Triple("Rab", 0f, "0j"),
-            Triple("Kam", 0f, "0j"),
-            Triple("Jum", 0f, "0j"),
-            Triple("Sab", 0f, "0j"),
-            Triple("Min", 0f, "0j")
-        )
-    } else {
-        listOf(
-            Triple("Sen", 0f, "0j"),
-            Triple("Sel", 0f, "0j"),
-            Triple("Rab", 0f, "0j"),
-            Triple("Kam", todayHours, String.format(Locale.US, "%.1fj", todayHours)),
-            Triple("Jum", 0f, "0j"),
-            Triple("Sab", 0f, "0j"),
-            Triple("Min", 0f, "0j")
-        )
+    val daysData = days.chunked(if (selectedTimeframe == 2) 5 else 1).map { group ->
+        val hours = group.sumOf { it.total } / 60f
+        Triple(group.first().label, hours, String.format(Locale.US, "%.1fj", hours))
     }
-
-    val topApps = rules.filter { it.dailyLimitMinutes > 0 || it.usedMinutesToday > 0 }.map { rule ->
-        TopAppUsage(
-            appName = rule.domain,
-            category = rule.category,
-            minutes = rule.usedMinutesToday,
-            fraction = if (rule.dailyLimitMinutes > 0) (rule.usedMinutesToday.toFloat() / rule.dailyLimitMinutes).coerceIn(0f, 1f) else 0f,
-            iconEmoji = when (rule.category) {
-                "Media Sosial" -> "👥"
-                "Video" -> "▶️"
-                "Game" -> "🎮"
-                "Berita" -> "📰"
-                "Belanja" -> "🛍️"
-                else -> "🌐"
-            }
-        )
-    }
+    val topApps = apps.mapNotNull { (pkg, name) ->
+        val minutes = days.sumOf { it.minutes[pkg] ?: 0 }
+        if (minutes == 0) return@mapNotNull null
+        TopAppUsage(name, rules.find { it.packageName == pkg }?.category ?: "Aplikasi",
+            minutes, minutes.toFloat() / currentMinutes.coerceAtLeast(1), "📱")
+    }.sortedByDescending { it.minutes }.take(5)
 
     LazyColumn(
         modifier = Modifier
@@ -285,7 +261,7 @@ fun ReportsScreen(
                     ) {
                         Column {
                             Text(
-                                text = "Waktu Layar Mingguan",
+                                text = "Waktu Layar $period",
                                 style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.sp),
                                 fontWeight = FontWeight.Bold,
                                 color = ColorTextPrimary
@@ -296,18 +272,6 @@ fun ReportsScreen(
                                 color = ColorSuccessSage,
                                 fontWeight = FontWeight.SemiBold
                             )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(ColorSuccessSageLight)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.TrendingDown, contentDescription = null, tint = ColorSuccessSage, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (currentMinutes == 0) "0%" else "-18%", color = ColorSuccessSage, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
                         }
                     }
 
@@ -321,9 +285,9 @@ fun ReportsScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         daysData.forEach { (day, hours, label) ->
-                            val isPeak = day == "Sel" && hours > 0f
-                            val isToday = day == "Kam"
-                            val barHeightDp = if (hours > 0f) (90 * (hours / 4.0f).coerceIn(0.12f, 1f)).dp else 4.dp
+                            val isPeak = hours == daysData.maxOf { it.second } && hours > 0f
+                            val isToday = day == daysData.last().first
+                            val barHeightDp = if (hours > 0f) (90 * (hours / daysData.maxOf { it.second }).coerceIn(0.12f, 1f)).dp else 4.dp
 
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -379,7 +343,7 @@ fun ReportsScreen(
                         Text("🌱", fontSize = 24.sp)
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Penghematan Waktu Sadar",
+                            text = "Target Waktu Layar",
                             style = MaterialTheme.typography.titleLarge.copy(fontSize = 16.sp),
                             fontWeight = FontWeight.Bold,
                             color = ColorSuccessSage
@@ -389,8 +353,7 @@ fun ReportsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
-                        text = if (currentMinutes == 0) "Mulai hari ini dengan 0 distraksi. Waktu produktif Anda tersimpan aman secara offline di perangkat."
-                        else "Kamu berhasil menghemat ~${String.format(Locale.US, "%.1f", todayHours)} jam minggu ini dari distraksi media sosial impulsif.",
+                        text = "Target harian " + settings.dailyScreenTimeGoalMinutes + " menit. Total pemakaian " + currentMinutes + " menit.",
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = ColorTextPrimary
                     )
@@ -409,7 +372,7 @@ fun ReportsScreen(
         // Top Apps Breakdown
         item {
             Text(
-                text = "Aplikasi Paling Bermanfaat Hari Ini",
+                text = "Aplikasi Teratas • $period",
                 style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.sp),
                 fontWeight = FontWeight.Bold,
                 color = ColorTextPrimary
@@ -426,14 +389,14 @@ fun ReportsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Belum ada aplikasi dibatasi (0 aplikasi)",
+                            text = "Belum ada data pemakaian",
                             fontWeight = FontWeight.Bold,
                             color = ColorTextPrimary,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Aplikasi yang Anda batasi akan tersinkronisasi otomatis di sini.",
+                            text = "Periksa izin akses penggunaan perangkat.",
                             color = ColorTextSecondary,
                             style = MaterialTheme.typography.labelSmall,
                             textAlign = TextAlign.Center
@@ -498,7 +461,13 @@ fun ReportsScreen(
         // Share Card Button
         item {
             Button(
-                onClick = { /* Share report */ },
+                onClick = {
+                    val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_TEXT, "CalmFocus • $period • $currentMinutes menit")
+                    }
+                    context.startActivity(android.content.Intent.createChooser(share, "Bagikan laporan"))
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
