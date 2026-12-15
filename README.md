@@ -1,6 +1,26 @@
 # CalmFocus
 
-CalmFocus membantu mengatur waktu layar di Android dengan aturan situs, kuota aplikasi, jadwal fokus, dan jeda napas. Antarmuka menggunakan Kotlin dan Jetpack Compose. Aturan, pengaturan, dan catatan aktivitas disimpan di perangkat menggunakan Room dan preferensi Android.
+[English](#why-i-built-calmfocus) · [Panduan penggunaan](#mulai-menggunakan)
+
+## Mengapa saya membuat CalmFocus
+
+Pernah membuka ponsel untuk membalas satu pesan sebelum tidur? Setelah itu, Anda menonton satu video, lalu satu lagi. Saat akhirnya melihat jam, ternyata sudah lewat satu jam dari waktu tidur yang Anda rencanakan.
+
+Saya mengembangkan **CalmFocus** sendiri sebagai proyek pribadi untuk membantu orang yang merasa kecanduan ponsel atau kesulitan mengendalikan waktu layar. Saya juga ingin memberi Anda cara untuk membatasi akses ke situs yang kontennya Anda rasa berdampak buruk bagi diri Anda.
+
+Saya ingin agar keputusan yang Anda buat saat pikiran sedang tenang tetap bisa membantu ketika dorongan untuk terus menggulir layar muncul. Misalnya, Anda bisa membatasi aplikasi video hingga 30 menit sehari dan memblokir situs tertentu menjelang tidur. Saat batas tercapai, CalmFocus menawarkan jeda napas satu menit.
+
+Harapan saya, jeda singkat itu memberi Anda waktu untuk bertanya, *“Tadi saya membuka ponsel untuk apa?”* Kalau pesannya sudah terbalas, mungkin sudah waktunya meletakkan ponsel dan beristirahat.
+
+## Why I built CalmFocus
+
+Have you ever picked up your phone to reply to one message before bed? You watch a video, then another. When you finally check the time, it’s an hour past your bedtime.
+
+I built **CalmFocus** on my own as a personal project for people who feel addicted to their phones or find it hard to keep their screen time under control. I also wanted to give you a way to limit access to websites whose content you feel is harmful to you.
+
+I wanted the decisions you make with a clear head to help you later, when it’s hard to stop scrolling. You might give yourself 30 minutes a day on a video app and block certain websites before bed. When you reach a limit, CalmFocus offers a one-minute breathing break.
+
+My hope is that a short pause gives you time to ask yourself, *“What did I pick up my phone for?”* If you’ve already sent that reply, maybe it’s time to put your phone down and get some rest.
 
 ## Mulai menggunakan
 
@@ -29,6 +49,8 @@ Jika izin dilewati, buka pengaturan Android untuk mengaktifkannya. Periksa hasil
 - Pengingat dua jam dan laporan Minggu sore mengikuti penjadwalan Android. Penghemat baterai dapat menunda notifikasi.
 
 ## Menjalankan dari kode sumber
+
+Saya membangun CalmFocus untuk Android dengan Kotlin dan Jetpack Compose. Aplikasi menyimpan aturan, pengaturan, dan catatan aktivitas di perangkat menggunakan Room dan preferensi Android.
 
 Gunakan JDK 21, Android SDK Platform **36.1**, Build Tools **36.0.0**, dan Platform Tools. Gradle Wrapper sudah disertakan. Atur `ANDROID_HOME` atau buat `local.properties` berisi `sdk.dir=/lokasi/Android/Sdk`. Koneksi internet diperlukan untuk unduhan dependensi pertama.
 
