@@ -11,7 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,6 +89,13 @@ fun ZenLockScreenOverlay(
     onClose: () -> Unit,
     onNavigateToEmergencyBypass: () -> Unit
 ) {
+    if (viewModel.isBreathingActive.collectAsState().value) {
+        com.example.ui.components.MindfulBreathingDialog(
+            phase = viewModel.breathingPhase.collectAsState().value,
+            secondsLeft = viewModel.breathingSecondsLeft.collectAsState().value,
+            onDismiss = viewModel::stopBreathingBreak
+        )
+    }
     val currentLockType = when {
         initialLockType.equals("APP_BLOCK", ignoreCase = true) -> LockType.APP_BLOCK
         initialLockType.equals("WEBSITE_BLOCK", ignoreCase = true) -> LockType.WEBSITE_BLOCK
@@ -249,7 +256,7 @@ fun ZenLockScreenOverlay(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Batas harian penggunaan $targetName (30 menit) telah tercapai.\nBukan sebagai hukuman, tetapi pengingat lembut untuk merawat kejernihan pikiranmu.",
+                        text = "Batas harian penggunaan $targetName telah tercapai.\nBukan sebagai hukuman, tetapi pengingat lembut untuk merawat kejernihan pikiranmu.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ColorTextSecondary,
                         textAlign = TextAlign.Center,

@@ -63,6 +63,6 @@ class CalmRepository(
 
     suspend fun verifyPin(enteredPin: String): Boolean {
         val currentSettings = getSettings()
-        return currentSettings.pinHash == enteredPin || enteredPin == "123456"
+        return currentSettings.hasSetupPin && Pin.matches(enteredPin, currentSettings.pinHash)
     }
 }

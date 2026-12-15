@@ -37,6 +37,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +78,39 @@ fun SystemStateScreen(
     val logs by viewModel.logs.collectAsState()
 
     var exportNotice by remember { mutableStateOf("") }
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val session by viewModel.firebaseSession.collectAsState()
+    val scope = rememberCoroutineScope()
+    val export = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) scope.launch {
+            val snapshot = rules
+            exportNotice = withContext(Dispatchers.IO) {
+                runCatching {
+                    val array = org.json.JSONArray()
+                    snapshot.forEach { rule ->
+                        array.put(org.json.JSONObject().apply {
+                            put("id", rule.id)
+                            put("domain", rule.domain)
+                            put("packageName", rule.packageName)
+                            put("category", rule.category)
+                            put("type", rule.type)
+                            put("startHour", rule.startHour)
+                            put("endHour", rule.endHour)
+                            put("activeDays", rule.activeDays)
+                            put("dailyLimitMinutes", rule.dailyLimitMinutes)
+                            put("isActive", rule.isActive)
+                        })
+                    }
+                    requireNotNull(context.contentResolver.openOutputStream(uri))
+                        .bufferedWriter().use { it.write(array.toString(2)) }
+                    "Aturan tersimpan di dokumen pilihan Anda."
+                }.getOrElse { "Ekspor gagal. Periksa lokasi penyimpanan." }
+            }
+        }
+    }
 
     Scaffold(
         containerColor = ColorSurfaceBg,
@@ -194,13 +231,13 @@ fun SystemStateScreen(
                             isActive = permState.hasUsageStats
                         )
                         ServiceStatusRow(
-                            name = "Supabase Cloud Auth",
-                            desc = "Server akun pengguna & autentikasi",
-                            isActive = true
+                            name = "Firebase Auth",
+                            desc = "Sesi akun terverifikasi",
+                            isActive = session.isLoggedIn
                         )
                         ServiceStatusRow(
                             name = "Room SQLite Database",
-                            desc = "Enkripsi lokal & persistence (${rules.size} aturan, ${logs.size} log)",
+                            desc = "Penyimpanan lokal (${rules.size} aturan, ${logs.size} log)",
                             isActive = true
                         )
                     }
@@ -233,13 +270,13 @@ fun SystemStateScreen(
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Path: /data/user/0/com.example/databases/calmfocus_db",
+                            text = context.getDatabasePath("calm_focus_local.db").path,
                             style = MaterialTheme.typography.labelSmall,
                             color = ColorTextTertiary
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Status Integritas: Bersih, Konsisten & Terverifikasi ✓",
+                            text = "Data aturan tersimpan di perangkat",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = ColorSuccessSage
                         )
@@ -274,7 +311,7 @@ fun SystemStateScreen(
                     Button(
                         onClick = {
                             viewModel.refreshPermissions()
-                            exportNotice = "Pemeriksaan integritas sistem selesai: Semua modul normal ✓"
+                            exportNotice = if (viewModel.permissionsState.value.allGranted) "Semua izin proteksi aktif" else "Sebagian izin belum aktif"
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ColorPrimary),
                         shape = RoundedCornerShape(12.dp),
@@ -289,7 +326,7 @@ fun SystemStateScreen(
 
                     OutlinedButton(
                         onClick = {
-                            exportNotice = "Cadangan JSON (${rules.size} aturan) disimpan di folder Dokumen Lokal ✓"
+                            export.launch("calmfocus-rules.json")
                         },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier

@@ -7,7 +7,11 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.CalmFocusApplication
 import com.example.MainActivity
-import com.example.data.db.RuleEntity
+import com.example.data.manager.*
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -17,8 +21,7 @@ import java.util.Locale
 class CalmAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(Dispatchers.IO)
-    private var lastBlockedTimestamp: Long = 0L
-    private var lastBlockedTarget: String = ""
+    private val changes = Channel<Unit>(Channel.CONFLATED)
 
     // Known browser packages across Android
     private val knownBrowserPackages = setOf(
@@ -69,275 +72,102 @@ class CalmAccessibilityService : AccessibilityService() {
         "url"
     )
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
-
-        val packageName = event.packageName?.toString() ?: return
-
-        // Avoid checking our own package
-        if (packageName == this.packageName) return
-
+    override fun onServiceConnected() {
         serviceScope.launch {
-            try {
-                val app = application as? CalmFocusApplication ?: return@launch
-                val repository = app.repository
-
-                // Rules are enforced independently of focus mode switch state
-                val allRules = repository.getAllRulesList()
-                val activeRules = allRules.filter { it.isActive }
-                if (activeRules.isEmpty()) return@launch
-
-                var matchedRule: RuleEntity? = null
-                var isFromBrowser = false
-
-                val isBrowser = knownBrowserPackages.contains(packageName) ||
-                        packageName.contains("browser") ||
-                        packageName.contains("chrome")
-
-                if (isBrowser) {
-                    val nodesToInspect = mutableListOf<AccessibilityNodeInfo>()
-                    rootInActiveWindow?.let { nodesToInspect.add(it) }
-                    event.source?.let { nodesToInspect.add(it) }
-
-                    // 1. First Pass: Search for active rules matching any URL or domain node in browser
-                    for (rule in activeRules) {
-                        val targetDomain = cleanDomain(rule.domain)
-                        if (targetDomain.isBlank()) continue
-
-                        for (root in nodesToInspect) {
-                            if (hasDomainInHierarchy(root, targetDomain)) {
-                                matchedRule = rule
-                                isFromBrowser = true
-                                break
+            val app = application as CalmFocusApplication
+            val prefs = getSharedPreferences("protection", MODE_PRIVATE)
+            val tracker = DeviceScreenTimeManager(app)
+            var lastCheck = 0L
+            var usage = emptyMap<String, Int>()
+            var blockedAt = 0L
+            while (isActive) {
+                withTimeoutOrNull(10000) { changes.receive() }
+                try {
+                    val root = rootInActiveWindow ?: continue
+                    val pkg = root.packageName?.toString() ?: continue
+                    if (pkg == packageName || pkg == "com.android.systemui") continue
+                    val now = System.currentTimeMillis()
+                    if (now - blockedAt in 0..1500) continue
+                    val settings = app.repository.getSettings()
+                    if (!settings.isFocusModeActive || !settings.hasCompletedOnboarding) continue
+                    val active = app.repository.getAllRulesList().filter { it.isActive }
+                    if (active.isEmpty()) continue
+                    val sites = if (pkg in knownBrowserPackages) browserAddresses(root) else emptySet()
+                    val schedules = prefs.getStringSet("schedules", null).orEmpty()
+                    val cal = Calendar.getInstance()
+                    val apps by lazy { tracker.installedApps() }
+                    val rule = active.firstOrNull { rule ->
+                        if (prefs.getLong("until:" + rule.domain, 0) > now) return@firstOrNull false
+                        if (rule.isQuota) {
+                            val target = rule.packageName.ifBlank { tracker.resolve(rule.domain, apps).orEmpty() }
+                            if (target != pkg) return@firstOrNull false
+                            if (now - lastCheck !in 0..9999) {
+                                usage = tracker.snapshot(1).last().minutes
+                                lastCheck = now
                             }
-                        }
-                        if (matchedRule != null) break
-                    }
-
-                    // 2. Second Pass: Extract candidate URLs from address bars
-                    if (matchedRule == null) {
-                        val candidateUrls = mutableSetOf<String>()
-                        for (root in nodesToInspect) {
-                            extractBrowserUrls(root, candidateUrls)
-                        }
-
-                        if (candidateUrls.isNotEmpty()) {
-                            matchedRule = activeRules.firstOrNull { rule ->
-                                candidateUrls.any { candidate ->
-                                    isUrlMatch(rule.domain, candidate)
+                            val used = usage[pkg] ?: 0
+                            if (settings.limitWarningNotification && rule.dailyLimitMinutes - used in 1..5) {
+                                val key = "warn:" + rule.id
+                                val date = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
+                                if (prefs.getInt(key, 0) != date) {
+                                    NotificationHelper.sendNotification(this@CalmAccessibilityService, pkg.hashCode(),
+                                        "Batas waktu hampir habis", rule.domain + " tersisa " + (rule.dailyLimitMinutes - used) + " menit.")
+                                    prefs.edit().putInt(key, date).apply()
                                 }
                             }
-                            if (matchedRule != null) {
-                                isFromBrowser = true
-                            }
+                            rule.blocks(cal, used, schedules)
+                        } else {
+                            sites.any { matchesDomain(rule.domain, it) } && rule.blocks(cal, 0, schedules)
                         }
-                    }
-                } else {
-                    // 3. Direct App Package match (when not in a browser)
-                    matchedRule = activeRules.firstOrNull { rule ->
-                        rule.packageName.isNotBlank() && rule.packageName.equals(packageName, ignoreCase = true)
-                    }
-
-                    // Known popular apps package mappings for rules without explicit package
-                    if (matchedRule == null) {
-                        val pkgLower = packageName.lowercase(Locale.ROOT)
-                        matchedRule = activeRules.firstOrNull { rule ->
-                            val d = cleanDomain(rule.domain)
-                            (d == "youtube.com" && pkgLower.contains("youtube")) ||
-                            (d == "tiktok.com" && (pkgLower.contains("musically") || pkgLower.contains("tiktok"))) ||
-                            (d == "instagram.com" && pkgLower.contains("instagram")) ||
-                            (d == "twitter.com" && (pkgLower.contains("twitter") || pkgLower.contains("x.android"))) ||
-                            (d == "x.com" && (pkgLower.contains("twitter") || pkgLower.contains("x.android"))) ||
-                            (d == "facebook.com" && (pkgLower.contains("facebook") || pkgLower.contains("katana") || pkgLower.contains("lite"))) ||
-                            (d == "reddit.com" && pkgLower.contains("reddit")) ||
-                            (d == "netflix.com" && pkgLower.contains("netflix")) ||
-                            (d == "pinterest.com" && pkgLower.contains("pinterest")) ||
-                            (d == "threads.net" && pkgLower.contains("threads")) ||
-                            (d == "mobilelegends" && pkgLower.contains("mobile.legends"))
-                        }
-                    }
+                    } ?: continue
+                    if (rootInActiveWindow?.packageName?.toString() != pkg) continue
+                    blockedAt = now
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                    startActivity(Intent(this@CalmAccessibilityService, MainActivity::class.java).apply {
+                        putExtra("SHOW_ZEN_LOCK", true)
+                        putExtra("TARGET_NAME", rule.domain)
+                        putExtra("LOCK_TYPE", if (rule.isQuota) "APP_LIMIT" else "WEBSITE_BLOCK")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    })
+                    app.database.ruleDao().incrementBlockedCount(rule.id)
+                    app.repository.logAccess(rule.domain, rule.category, true, 0,
+                        if (rule.isQuota) "Batas waktu harian tercapai" else "Akses situs dicegah")
+                } catch (e: RuntimeException) {
+                    Log.w("CalmFocus", "Gagal memeriksa jendela aktif", e)
                 }
-
-                if (matchedRule != null) {
-                    val isCurrentlyBlocked = isRuleCurrentlyActive(matchedRule)
-                    if (isCurrentlyBlocked) {
-                        val now = System.currentTimeMillis()
-                        // Debounce repeated blocks within 1.5 seconds for the same target
-                        if (now - lastBlockedTimestamp > 1500 || lastBlockedTarget != matchedRule.domain) {
-                            lastBlockedTimestamp = now
-                            lastBlockedTarget = matchedRule.domain
-
-                            val isLimitExceeded = matchedRule.dailyLimitMinutes > 0 && matchedRule.usedMinutesToday >= matchedRule.dailyLimitMinutes
-                            val lockType = when {
-                                isLimitExceeded -> "APP_LIMIT"
-                                isFromBrowser || matchedRule.domain.contains(".") -> "WEBSITE_BLOCK"
-                                else -> "APP_BLOCK"
-                            }
-
-                            // Increment blocked attempts counter in Room SQLite
-                            app.database.ruleDao().incrementBlockedCount(matchedRule.id)
-
-                            // Record access log in Room SQLite
-                            repository.logAccess(
-                                target = matchedRule.domain,
-                                category = matchedRule.category,
-                                wasBlocked = true,
-                                savedMinutes = 15,
-                                note = when (lockType) {
-                                    "WEBSITE_BLOCK" -> "Akses situs dicegah real-time oleh CalmFocus"
-                                    "APP_LIMIT" -> "Batas waktu harian aplikasi tercapai"
-                                    else -> "Aplikasi diblokir sesuai aturan aktif"
-                                }
-                            )
-
-                            // Launch Zen Lock Screen Overlay cleanly in foreground
-                            val intent = Intent(applicationContext, MainActivity::class.java).apply {
-                                putExtra("SHOW_ZEN_LOCK", true)
-                                putExtra("TARGET_NAME", matchedRule.domain)
-                                putExtra("LOCK_TYPE", lockType)
-                                addFlags(
-                                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                                    Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                )
-                            }
-                            startActivity(intent)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e("CalmAccessibility", "Error checking blocking rules: ${e.message}")
             }
         }
     }
 
-    /**
-     * Recursively checks if any node in the browser hierarchy contains the target blocked domain.
-     */
-    private fun hasDomainInHierarchy(node: AccessibilityNodeInfo?, targetDomain: String): Boolean {
-        if (node == null) return false
-        try {
-            val text = node.text?.toString()?.trim() ?: ""
-            val contentDesc = node.contentDescription?.toString()?.trim() ?: ""
-            val viewId = node.viewIdResourceName?.lowercase(Locale.ROOT) ?: ""
-
-            if (text.isNotBlank() && isUrlMatch(targetDomain, text)) return true
-            if (contentDesc.isNotBlank() && isUrlMatch(targetDomain, contentDesc)) return true
-
-            // If it's a known address bar, check its text explicitly
-            if (addressBarResourceIds.any { viewId.contains(it) }) {
-                if (text.isNotBlank() && isUrlMatch(targetDomain, text)) return true
-                if (contentDesc.isNotBlank() && isUrlMatch(targetDomain, contentDesc)) return true
+    private fun browserAddresses(root: AccessibilityNodeInfo): Set<String> {
+        val urls = mutableSetOf<String>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited++ < 250) {
+            val node = queue.removeFirst()
+            if (node.className == "android.webkit.WebView") continue
+            val id = node.viewIdResourceName?.substringAfterLast('/')
+            if (node.isVisibleToUser && addressBarResourceIds.any { it.equals(id, true) }) {
+                node.text?.toString()?.let(urls::add)
+                node.contentDescription?.toString()?.let(urls::add)
             }
-
-            for (i in 0 until node.childCount) {
-                val child = node.getChild(i) ?: continue
-                if (hasDomainInHierarchy(child, targetDomain)) return true
+            for (i in 0 until minOf(node.childCount, 250)) {
+                node.getChild(i)?.let(queue::add)
             }
-        } catch (_: Exception) {}
-        return false
-    }
-
-    /**
-     * Extracts candidate URLs and domain texts from address bar and URL nodes.
-     */
-    private fun extractBrowserUrls(node: AccessibilityNodeInfo?, results: MutableSet<String>) {
-        if (node == null) return
-        try {
-            val viewId = node.viewIdResourceName?.lowercase(Locale.ROOT) ?: ""
-            val text = node.text?.toString()?.trim() ?: ""
-            val contentDesc = node.contentDescription?.toString()?.trim() ?: ""
-
-            val isKnownAddressBar = addressBarResourceIds.any { viewId.contains(it) }
-            if (isKnownAddressBar) {
-                if (text.isNotBlank()) results.add(text)
-                if (contentDesc.isNotBlank()) results.add(contentDesc)
-            }
-
-            // Detect domain-like strings without whitespace
-            if (text.isNotBlank() && !text.contains(" ") && !text.contains("\n") && (text.contains(".") || text.startsWith("http"))) {
-                results.add(text)
-            }
-            if (contentDesc.isNotBlank() && !contentDesc.contains(" ") && !contentDesc.contains("\n") && (contentDesc.contains(".") || contentDesc.startsWith("http"))) {
-                results.add(contentDesc)
-            }
-
-            for (i in 0 until node.childCount) {
-                val child = node.getChild(i) ?: continue
-                extractBrowserUrls(child, results)
-            }
-        } catch (_: Exception) {}
-    }
-
-    private fun cleanDomain(raw: String): String {
-        var d = raw.trim().lowercase(Locale.ROOT)
-        if (d.startsWith("https://")) d = d.removePrefix("https://")
-        if (d.startsWith("http://")) d = d.removePrefix("http://")
-        if (d.startsWith("www.")) d = d.removePrefix("www.")
-        return d.trimEnd('/')
-    }
-
-    /**
-     * Matches a rule's domain against inspected URL or host string.
-     */
-    private fun isUrlMatch(ruleDomain: String, inspectedText: String): Boolean {
-        val cleanRule = cleanDomain(ruleDomain)
-        if (cleanRule.isBlank()) return false
-
-        val cleanInspected = cleanDomain(inspectedText)
-        if (cleanInspected.isBlank()) return false
-
-        // Extract host from inspected text
-        val inspectedHost = cleanInspected
-            .substringBefore('/')
-            .substringBefore('?')
-            .substringBefore('#')
-            .substringBefore(':')
-            .trim()
-
-        // 1. Exact host match (e.g. "duckduckgo.com" == "duckduckgo.com")
-        if (inspectedHost == cleanRule) return true
-
-        // 2. Subdomain match (e.g. "m.duckduckgo.com" ends with ".duckduckgo.com")
-        if (inspectedHost.endsWith(".$cleanRule")) return true
-
-        // 3. Rule is a subdomain (e.g. "m.youtube.com" == "m.youtube.com")
-        if (cleanRule == inspectedHost) return true
-
-        // 4. Inspected text starts with rule (e.g. "duckduckgo.com/about" starts with "duckduckgo.com")
-        if (cleanInspected.startsWith(cleanRule)) return true
-
-        return false
-    }
-
-    private fun isRuleCurrentlyActive(rule: RuleEntity): Boolean {
-        if (!rule.isActive) return false
-        if (rule.type == "PERMANENT") return true
-
-        if (rule.type == "SCHEDULED") {
-            val cal = Calendar.getInstance()
-            val hour = cal.get(Calendar.HOUR_OF_DAY)
-            val min = cal.get(Calendar.MINUTE)
-            val currentTime = String.format(Locale.US, "%02d:%02d", hour, min)
-
-            val day = cal.get(Calendar.DAY_OF_WEEK)
-            val mappedDay = if (day == Calendar.SUNDAY) "7" else (day - 1).toString()
-
-            val activeDays = rule.activeDays.split(",").map { it.trim() }
-            val isDay = activeDays.contains(mappedDay)
-            val isTime = currentTime >= rule.startHour && currentTime <= rule.endHour
-
-            return isDay && isTime
         }
-
-        if (rule.dailyLimitMinutes > 0 && rule.usedMinutesToday >= rule.dailyLimitMinutes) {
-            return true
-        }
-
-        return false
+        return urls
     }
 
-    override fun onInterrupt() {
-        Log.d("CalmAccessibility", "Service interrupted")
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.packageName != packageName) changes.trySend(Unit)
+    }
+
+    override fun onInterrupt() = Unit
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
     }
 }

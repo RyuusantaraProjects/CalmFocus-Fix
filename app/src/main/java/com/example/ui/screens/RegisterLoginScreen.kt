@@ -367,6 +367,10 @@ fun RegisterLoginScreen(
                                         authMode = AuthMode.VERIFY_EMAIL
                                     },
                                     onError = { err ->
+                                        if (viewModel.firebaseAuthManager.pendingVerification(email)) {
+                                            registeredEmailForVerification = email.trim()
+                                            authMode = AuthMode.VERIFY_EMAIL
+                                        }
                                         localError = err
                                     }
                                 )
@@ -459,7 +463,7 @@ fun RegisterLoginScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         Text(
-                            text = "Link verifikasi telah dikirimkan ke email:",
+                            text = "Alamat email untuk verifikasi",
                             style = MaterialTheme.typography.bodyMedium,
                             color = ColorTextSecondary,
                             textAlign = TextAlign.Center
@@ -526,6 +530,10 @@ fun RegisterLoginScreen(
                                         resendSuccessMessage = "Link verifikasi baru berhasil dikirim ulang!"
                                     },
                                     onError = { err ->
+                                        if (viewModel.firebaseAuthManager.pendingVerification(email)) {
+                                            registeredEmailForVerification = email.trim()
+                                            authMode = AuthMode.VERIFY_EMAIL
+                                        }
                                         localError = err
                                     }
                                 )
@@ -678,6 +686,10 @@ fun RegisterLoginScreen(
                                     password = password,
                                     onSuccess = onAuthSuccess,
                                     onError = { err ->
+                                        if (viewModel.firebaseAuthManager.pendingVerification(email)) {
+                                            registeredEmailForVerification = email.trim()
+                                            authMode = AuthMode.VERIFY_EMAIL
+                                        }
                                         localError = err
                                     }
                                 )
@@ -740,7 +752,6 @@ fun RegisterLoginScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
-                            viewModel.setGuestMode(true)
                             onGuestSuccess()
                         }
                         .padding(horizontal = 12.dp, vertical = 6.dp)

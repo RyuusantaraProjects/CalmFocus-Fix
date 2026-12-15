@@ -14,6 +14,14 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 object PermissionUtils {
+    private fun openSettings(context: Context, intent: Intent) {
+        try {
+            context.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -37,8 +45,7 @@ object PermissionUtils {
         colonSplitter.setString(enabledServices)
         while (colonSplitter.hasNext()) {
             val componentName = colonSplitter.next()
-            if (componentName.equals(expectedServiceName, ignoreCase = true) ||
-                componentName.contains(context.packageName)
+            if (componentName.equals(expectedServiceName, ignoreCase = true)
             ) {
                 return true
             }
@@ -76,7 +83,7 @@ object PermissionUtils {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
-        context.startActivity(intent)
+        openSettings(context, intent)
     }
 
     fun openOverlaySettings(context: Context) {
@@ -87,7 +94,7 @@ object PermissionUtils {
             ).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
-            context.startActivity(intent)
+            openSettings(context, intent)
         }
     }
 
@@ -95,6 +102,6 @@ object PermissionUtils {
         val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
-        context.startActivity(intent)
+        openSettings(context, intent)
     }
 }

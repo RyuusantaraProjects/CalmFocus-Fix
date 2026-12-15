@@ -86,8 +86,14 @@ fun DashboardScreen(
     val breathingPhase by viewModel.breathingPhase.collectAsState()
     val breathingSeconds by viewModel.breathingSecondsLeft.collectAsState()
 
-    val protectedSitesCount = rules.size
-    val activeAppsCount = rules.count { it.dailyLimitMinutes > 0 }
+    val guard = rememberPinGuard(viewModel)
+    val history by viewModel.history.collectAsState()
+    val week = history.takeLast(7)
+    val today = week.lastOrNull()?.total ?: 0
+    val permissions by viewModel.permissionsState.collectAsState()
+    val routines by viewModel.schedules.collectAsState()
+    val protectedSitesCount = rules.count { it.isActive && it.dailyLimitMinutes == 0 }
+    val activeAppsCount = rules.count { it.isActive && it.dailyLimitMinutes > 0 }
 
     if (isBreathingActive) {
         MindfulBreathingDialog(
@@ -116,7 +122,7 @@ fun DashboardScreen(
             ) {
                 Column {
                     Text(
-                        text = "Selamat pagi, ${settings.userFullName.split(" ").firstOrNull() ?: "Teman"} 🌿",
+                        text = "Halo, ${settings.userFullName.split(" ").firstOrNull() ?: "Teman"} 🌿",
                         style = MaterialTheme.typography.displayLarge.copy(
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold
@@ -170,7 +176,7 @@ fun DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
@@ -188,12 +194,16 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = if (settings.isFocusModeActive) "Perlindungan & Fokus Penuh" else "Perlindungan Standar",
+                                text = if (settings.isFocusModeActive) "Mode Fokus Aktif" else "Mode Fokus Nonaktif",
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
                                 color = ColorTextPrimary
                             )
                             Text(
-                                text = "${protectedSitesCount} Aturan situs & app aktif terlindungi",
+                                text = when {
+                                    !permissions.hasAccessibility -> "Aksesibilitas belum aktif"
+                                    !permissions.hasUsageStats -> "Izin penggunaan belum aktif"
+                                    else -> (protectedSitesCount + activeAppsCount).toString() + " aturan aktif"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ColorTextSecondary
                             )
@@ -202,7 +212,7 @@ fun DashboardScreen(
 
                     Switch(
                         checked = settings.isFocusModeActive,
-                        onCheckedChange = { viewModel.toggleFocusMode() },
+                        onCheckedChange = { if (settings.isFocusModeActive) guard(viewModel::toggleFocusMode) else viewModel.toggleFocusMode() },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = ColorPrimary
@@ -228,7 +238,7 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Waktu Layar Hari Ini",
+                            text = if (permissions.hasUsageStats) "Waktu Layar Hari Ini" else "Izin penggunaan diperlukan",
                             style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.sp),
                             fontWeight = FontWeight.Bold,
                             color = ColorTextPrimary
@@ -251,7 +261,7 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.height(18.dp))
 
                     CircularScreenTimeRing(
-                        usedMinutes = settings.currentScreenTimeMinutes,
+                        usedMinutes = today,
                         goalMinutes = settings.dailyScreenTimeGoalMinutes,
                         size = 200.dp,
                         strokeWidth = 16.dp,
@@ -266,10 +276,10 @@ fun DashboardScreen(
                             .background(ColorSuccessSageLight.copy(alpha = 0.6f))
                             .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
-                        val focusHours = settings.currentScreenTimeMinutes / 60
-                        val focusMin = settings.currentScreenTimeMinutes % 60
+                        val focusHours = today / 60
+                        val focusMin = today % 60
                         Text(
-                            text = if (settings.currentScreenTimeMinutes == 0) {
+                            text = if (today == 0) {
                                 "Awal yang tenang! Mulai harimu dengan penuh kesadaran 🌿"
                             } else {
                                 "Kamu sudah ${if (focusHours > 0) "${focusHours} jam " else ""}${focusMin} mnt aktif hari ini 🌿"
@@ -314,12 +324,13 @@ fun DashboardScreen(
                 )
                 StatCard(
                     title = "Ritme",
-                    count = "42 Hari Rutin",
+                    count = routines.size.toString() + " Jadwal",
                     icon = Icons.Default.CheckCircle,
                     color = ColorSuccessSage,
                     bgColor = ColorSuccessSageLight,
                     modifier = Modifier
                         .weight(1f)
+                        .clickable { onNavigateToScheduler() }
                         .testTag("stat_streak")
                 )
             }
@@ -345,7 +356,7 @@ fun DashboardScreen(
                             color = ColorTextPrimary
                         )
                         Text(
-                            text = "Rata-rata 2.6j/hari",
+                            text = "Rata-rata " + week.sumOf { it.total } / 7 + " mnt/hari",
                             style = MaterialTheme.typography.labelSmall,
                             color = ColorSuccessSage,
                             fontWeight = FontWeight.SemiBold
@@ -355,7 +366,7 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     // 7 Bar Rows
-                    val days = listOf("Sen" to 0.5f, "Sel" to 0.85f, "Rab" to 0.45f, "Kam" to 0.56f, "Jum" to 0.6f, "Sab" to 0.75f, "Min" to 0.4f)
+                    val days = week.map { it.label.take(2) to (it.total / 240f).coerceIn(0f, 1f) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -364,8 +375,8 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         days.forEach { (day, fraction) ->
-                            val isToday = day == "Kam"
-                            val isPeak = day == "Sel"
+                            val isToday = day == days.last().first
+                            val isPeak = day == days.maxByOrNull { it.second }?.first
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Bottom

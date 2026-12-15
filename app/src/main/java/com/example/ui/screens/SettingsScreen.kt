@@ -87,12 +87,31 @@ fun SettingsScreen(
     val firebaseSession by viewModel.firebaseSession.collectAsState()
     val isGuestMode by viewModel.isGuestMode.collectAsState()
 
-    val isGuest = isGuestMode ||
-            !firebaseSession.isLoggedIn ||
-            firebaseSession.email.isBlank() ||
-            settings.userEmail.contains("tamu", ignoreCase = true) ||
-            settings.userEmail.contains("calmfocus.local", ignoreCase = true) ||
-            !settings.isRegistered
+    val isGuest = isGuestMode || !firebaseSession.isLoggedIn || !settings.isRegistered
+    val guard = rememberPinGuard(viewModel)
+    var showPartner by remember { mutableStateOf(false) }
+    if (showPartner) {
+        var name by remember { mutableStateOf(settings.partnerName) }
+        var email by remember { mutableStateOf(settings.partnerEmail) }
+        AlertDialog(
+            onDismissRequest = { showPartner = false },
+            title = { Text("Mitra Akuntabilitas") },
+            text = {
+                Column {
+                    androidx.compose.material3.OutlinedTextField(name, { name = it }, label = { Text("Nama") })
+                    androidx.compose.material3.OutlinedTextField(email, { email = it }, label = { Text("Email") })
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = email.isBlank() || android.util.Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches(),
+                    onClick = {
+                        viewModel.updatePartner(name.trim(), email.trim())
+                        showPartner = false
+                    }) { Text("Simpan") }
+            },
+            dismissButton = { TextButton(onClick = { showPartner = false }) { Text("Batal") } }
+        )
+    }
 
     var showResetDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
@@ -198,6 +217,11 @@ fun SettingsScreen(
                         showNotificationRationaleDialog = false
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            context.startActivity(android.content.Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:" + context.packageName)
+                            ))
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ColorPrimary)
@@ -281,16 +305,15 @@ fun SettingsScreen(
             },
             text = {
                 Text(
-                    "Tindakan ini akan menghapus semua aturan blokir, statistik riwayat, dan mengembalikan aplikasi ke kondisi awal.",
+                    "Aturan, log, PIN dan pengaturan lokal akan dihapus. Statistik penggunaan Android dan akun Firebase tetap ada.",
                     color = ColorTextSecondary
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.resetAllData()
+                        viewModel.resetAllData(onResetCompleted)
                         showResetDialog = false
-                        onResetCompleted()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ColorDangerMuted)
                 ) {
@@ -391,9 +414,7 @@ fun SettingsScreen(
                     if (isGuest) {
                         Button(
                             onClick = {
-                                viewModel.logoutFirebase {
-                                    onLogout()
-                                }
+                                onLogout()
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -462,14 +483,14 @@ fun SettingsScreen(
                         icon = Icons.Default.Lock,
                         title = "Ubah PIN Proteksi Blokir 6-Digit",
                         subtitle = "PIN untuk mengunci perubahan aturan di halaman Blokir",
-                        onClick = onNavigateToSetupPin
+                        onClick = { guard(onNavigateToSetupPin) }
                     )
 
                     SettingItemClickable(
                         icon = Icons.Default.People,
                         title = "Mitra Akuntabilitas",
-                        subtitle = "${settings.partnerName} (${settings.partnerEmail})",
-                        onClick = { /* Partner info */ }
+                        subtitle = settings.partnerEmail.ifBlank { "Belum diatur" },
+                        onClick = { showPartner = true }
                     )
                 }
             }
@@ -541,7 +562,7 @@ fun SettingsScreen(
         // Danger Zone
         item {
             OutlinedButton(
-                onClick = { showResetDialog = true },
+                onClick = { guard { showResetDialog = true } },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)

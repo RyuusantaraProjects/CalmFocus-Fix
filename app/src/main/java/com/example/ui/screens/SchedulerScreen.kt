@@ -36,6 +36,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import com.example.data.manager.routines
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +72,6 @@ data class SchedulePreset(
     val timeRange: String,
     val daysLabel: String,
     val icon: ImageVector,
-    val isActiveInitially: Boolean
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,27 +87,38 @@ fun SchedulerScreen(
                 "Jam Kerja Produktif",
                 "08:30 - 16:30",
                 "Sen, Sel, Rab, Kam, Jum",
-                Icons.Default.BusinessCenter,
-                true
+                Icons.Default.BusinessCenter
             ),
             SchedulePreset(
                 "sleep",
                 "Deep Sleep & Rest Malam",
                 "22:00 - 06:00",
                 "Setiap Hari (Sen - Min)",
-                Icons.Default.Bedtime,
-                true
+                Icons.Default.Bedtime
             ),
             SchedulePreset(
                 "weekend",
                 "Sesi Belajar & Baca Akhir Pekan",
                 "10:00 - 14:00",
                 "Sabtu & Minggu",
-                Icons.Default.MenuBook,
-                false
+                Icons.Default.MenuBook
             )
         )
     }
+
+    val guard = rememberPinGuard(viewModel)
+    val enabled by viewModel.schedules.collectAsState()
+    var now by remember { mutableStateOf(java.util.Calendar.getInstance()) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            now = java.util.Calendar.getInstance()
+            kotlinx.coroutines.delay(15000)
+        }
+    }
+    val active = presets.firstOrNull { it.id in enabled && routines.getValue(it.id).elapsed(now) != null }
+    val window = active?.let { routines.getValue(it.id) }
+    val elapsed = window?.elapsed(now) ?: 0
+    val progress = elapsed.toFloat() / (window?.duration ?: 1)
 
     Scaffold(
         containerColor = ColorSurfaceBg,
@@ -182,14 +194,14 @@ fun SchedulerScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Jam Kerja Produktif",
+                                        text = active?.title ?: "Tidak ada sesi rutin",
                                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
                                         color = ColorTextPrimary
                                     )
                                 }
                             }
                             Text(
-                                text = "Sisa 2j 15m",
+                                text = if (window == null) "" else "Sisa " + (window.duration - elapsed) + " mnt",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = ColorSuccessSage
                             )
@@ -198,7 +210,7 @@ fun SchedulerScreen(
                         Spacer(modifier = Modifier.height(12.dp))
 
                         LinearProgressIndicator(
-                            progress = { 0.65f },
+                            progress = { progress },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp)
@@ -211,7 +223,7 @@ fun SchedulerScreen(
                         Spacer(modifier = Modifier.height(6.dp))
 
                         Text(
-                            text = "65% sesi terselesaikan tanpa distraksi aplikasi terlarang",
+                            text = (progress * 100).toInt().toString() + "% durasi sesi berjalan",
                             style = MaterialTheme.typography.labelSmall,
                             color = ColorTextSecondary
                         )
@@ -227,14 +239,17 @@ fun SchedulerScreen(
                     color = ColorTextPrimary
                 )
                 Text(
-                    text = "Proteksi otomatis aktif dan nonaktif sesuai jadwal yang kamu tentukan",
+                    text = "Rutinitas aktif menambah jam blokir untuk situs terjadwal saat Mode Fokus menyala.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = ColorTextSecondary
                 )
             }
 
             items(presets) { preset ->
-                SchedulePresetCard(preset = preset)
+                SchedulePresetCard(preset, preset.id in enabled) { checked ->
+                    if (checked) viewModel.setSchedule(preset.id, true)
+                    else guard { viewModel.setSchedule(preset.id, false) }
+                }
             }
 
             item {
@@ -272,8 +287,7 @@ fun SchedulerScreen(
 }
 
 @Composable
-fun SchedulePresetCard(preset: SchedulePreset) {
-    var isActive by remember { mutableStateOf(preset.isActiveInitially) }
+fun SchedulePresetCard(preset: SchedulePreset, isActive: Boolean, onChange: (Boolean) -> Unit) {
 
     SereneCard(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -325,7 +339,7 @@ fun SchedulePresetCard(preset: SchedulePreset) {
 
             Switch(
                 checked = isActive,
-                onCheckedChange = { isActive = it },
+                onCheckedChange = onChange,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = ColorPrimary

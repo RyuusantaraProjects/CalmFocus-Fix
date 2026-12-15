@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface RuleDao {
+    @Query("DELETE FROM rules")
+    suspend fun clearRules()
+
     @Query("SELECT * FROM rules ORDER BY createdAt DESC")
     fun getAllRules(): Flow<List<RuleEntity>>
 

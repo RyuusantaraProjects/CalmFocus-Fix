@@ -138,9 +138,6 @@ fun PermissionsScreen(
             isGranted = permState.hasAccessibility,
             onActionClick = {
                 PermissionUtils.openAccessibilitySettings(context)
-            },
-            onToggleSimulated = {
-                viewModel.togglePermissionSimulated("accessibility")
             }
         )
 
@@ -154,9 +151,6 @@ fun PermissionsScreen(
             isGranted = permState.hasOverlay,
             onActionClick = {
                 PermissionUtils.openOverlaySettings(context)
-            },
-            onToggleSimulated = {
-                viewModel.togglePermissionSimulated("overlay")
             }
         )
 
@@ -170,9 +164,6 @@ fun PermissionsScreen(
             isGranted = permState.hasUsageStats,
             onActionClick = {
                 PermissionUtils.openUsageAccessSettings(context)
-            },
-            onToggleSimulated = {
-                viewModel.togglePermissionSimulated("usage")
             }
         )
 
@@ -198,7 +189,7 @@ fun PermissionsScreen(
 
         TextButton(onClick = onProceed) {
             Text(
-                text = "Lewati untuk sekarang (Uji Coba)",
+                text = "Lewati untuk sekarang",
                 color = ColorTextSecondary,
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -212,8 +203,7 @@ fun PermissionCard(
     subtitle: String,
     icon: ImageVector,
     isGranted: Boolean,
-    onActionClick: () -> Unit,
-    onToggleSimulated: () -> Unit
+    onActionClick: () -> Unit
 ) {
     SereneCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -296,14 +286,13 @@ fun PermissionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Interactive switch for direct sandbox test
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { onToggleSimulated() }
+                    modifier = Modifier.clickable { onActionClick() }
                 ) {
                     Switch(
                         checked = isGranted,
-                        onCheckedChange = { onToggleSimulated() },
+                        onCheckedChange = { onActionClick() },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = ColorSuccessSage,
@@ -312,7 +301,7 @@ fun PermissionCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isGranted) "Status Aktif" else "Simulasi Aktif",
+                        text = if (isGranted) "Status Aktif" else "Belum aktif",
                         style = MaterialTheme.typography.labelSmall,
                         color = ColorTextTertiary
                     )

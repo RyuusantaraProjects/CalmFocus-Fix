@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,6 +90,8 @@ fun AppLimiterScreen(
     onBack: () -> Unit,
     onPreviewLockScreen: () -> Unit = {}
 ) {
+    val guard = rememberPinGuard(viewModel)
+    val apps by viewModel.installed.collectAsState()
     val rules by viewModel.rules.collectAsState()
     val limitedApps = rules.filter { it.dailyLimitMinutes > 0 }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -226,7 +230,7 @@ fun AppLimiterScreen(
             items(limitedApps, key = { it.id }) { appRule ->
                 AppLimitCard(
                     rule = appRule,
-                    onDelete = { viewModel.deleteRule(appRule.id) }
+                    onDelete = { guard { viewModel.deleteRule(appRule.id) } }
                 )
             }
 
@@ -238,9 +242,11 @@ fun AppLimiterScreen(
 
     if (showAddDialog) {
         AddAppLimitDialog(
+            apps = apps,
             onDismiss = { showAddDialog = false },
             onConfirm = { appName, minutes, category ->
-                viewModel.addAppLimitRule(appName, minutes, category)
+                val save = { viewModel.addAppLimitRule(appName, minutes, category) }
+                if (limitedApps.any { it.packageName == appName }) guard(save) else save()
                 showAddDialog = false
             }
         )
@@ -395,6 +401,7 @@ fun AppLimitCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddAppLimitDialog(
+    apps: Map<String, String>,
     onDismiss: () -> Unit,
     onConfirm: (appName: String, minutes: Int, category: String) -> Unit
 ) {
@@ -402,10 +409,10 @@ fun AddAppLimitDialog(
     var selectedCategory by remember { mutableStateOf("Sosial") }
     var limitMinutes by remember { mutableFloatStateOf(45f) }
 
-    val popularApps = listOf(
-        "Instagram", "TikTok", "YouTube", "X (Twitter)",
-        "Mobile Legends", "Facebook", "Netflix", "WhatsApp", "Game"
-    )
+    val popularApps = apps.values.distinct().sorted().take(12)
+    val selectedPackage = apps.entries.firstOrNull {
+        it.value.equals(appName.trim(), true) || it.key.equals(appName.trim(), true)
+    }?.key
 
     val presetDurations = listOf(15, 30, 45, 60, 90, 120)
     val categories = listOf("Sosial", "Hiburan", "Game", "Produktivitas")
@@ -442,6 +449,7 @@ fun AddAppLimitDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -477,7 +485,8 @@ fun AddAppLimitDialog(
                     value = appName,
                     onValueChange = { appName = it },
                     label = { Text("Nama Aplikasi atau Paket") },
-                    placeholder = { Text("Misal: Instagram, TikTok") },
+                    placeholder = { Text("Nama aplikasi atau paket terpasang") },
+                    isError = appName.isNotBlank() && selectedPackage == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -565,11 +574,11 @@ fun AddAppLimitDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (appName.isNotBlank()) {
-                        onConfirm(appName.trim(), limitMinutes.toInt(), selectedCategory)
+                    if (selectedPackage != null) {
+                        onConfirm(selectedPackage, limitMinutes.toInt(), selectedCategory)
                     }
                 },
-                enabled = appName.isNotBlank(),
+                enabled = selectedPackage != null,
                 colors = ButtonDefaults.buttonColors(containerColor = ColorPrimary),
                 shape = RoundedCornerShape(10.dp)
             ) {
