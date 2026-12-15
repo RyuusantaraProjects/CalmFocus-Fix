@@ -1,6 +1,10 @@
 # CalmFocus
 
-[English](#why-i-built-calmfocus) · [Panduan penggunaan](#mulai-menggunakan)
+[English](README.en.md) · [Panduan penggunaan](#mulai-menggunakan) · [Privasi](PRIVACY.md) · [Keamanan](SECURITY.md) · [Kontribusi](CONTRIBUTING.md)
+
+**Android 7.0+** · [Unduh APK v1.0.0](https://github.com/RyuusantaraProjects/CalmFocus-Fix/releases/tag/v1.0.0) · [Lisensi MIT](LICENSE)
+
+APK ini menggunakan **mode tamu**. Login dan tab Laporan memerlukan build dengan konfigurasi Firebase. Jika Anda sudah memasang APK debug, tanda tangannya berbeda. Menghapus instalasi lama dapat menghilangkan data lokal.
 
 ## Mengapa saya membuat CalmFocus
 
@@ -12,15 +16,19 @@ Saya ingin agar keputusan yang Anda buat saat pikiran sedang tenang tetap bisa m
 
 Harapan saya, jeda singkat itu memberi Anda waktu untuk bertanya, *“Tadi saya membuka ponsel untuk apa?”* Kalau pesannya sudah terbalas, mungkin sudah waktunya meletakkan ponsel dan beristirahat.
 
-## Why I built CalmFocus
+## Tampilan aplikasi
 
-Have you ever picked up your phone to reply to one message before bed? You watch a video, then another. When you finally check the time, it’s an hour past your bedtime.
+Gambar berikut diambil dari antarmuka Android dengan Robolectric, menggunakan data contoh dan izin yang belum aktif.
 
-I built **CalmFocus** on my own as a personal project for people who feel addicted to their phones or find it hard to keep their screen time under control. I also wanted to give you a way to limit access to websites whose content you feel is harmful to you.
+<p>
+  <img src="docs/screenshots/welcome.png" width="31%" alt="Layar pembuka / Welcome">
+  <img src="docs/screenshots/home.png" width="31%" alt="Beranda / Dashboard">
+  <img src="docs/screenshots/rules.png" width="31%" alt="Aturan situs / Website rules">
+</p>
 
-I wanted the decisions you make with a clear head to help you later, when it’s hard to stop scrolling. You might give yourself 30 minutes a day on a video app and block certain websites before bed. When you reach a limit, CalmFocus offers a one-minute breathing break.
+## Ikut mencoba
 
-My hope is that a short pause gives you time to ask yourself, *“What did I pick up my phone for?”* If you’ve already sent that reply, maybe it’s time to put your phone down and get some rest.
+Coba tambahkan aturan untuk `example.org` dan lihat apakah jeda muncul di browser Anda. [Bagikan hasilnya di GitHub](https://github.com/RyuusantaraProjects/CalmFocus-Fix/issues/new?template=feedback.yml). Cerita tentang apa yang membantu atau membingungkan memudahkan saya menentukan perbaikan berikutnya. Jangan sertakan riwayat pribadi atau PIN.
 
 ## Mulai menggunakan
 

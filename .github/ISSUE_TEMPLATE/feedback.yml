@@ -1,0 +1,34 @@
+name: "Masukan pengguna / User feedback"
+description: "Ceritakan hasil uji CalmFocus di Android. Share your experience on Android."
+title: "[Feedback] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issue ini publik. Jangan sertakan PIN, email, riwayat pribadi, atau ekspor.
+        This issue is public. Omit private data. For sensitive concerns see [SECURITY.md](https://github.com/RyuusantaraProjects/CalmFocus-Fix/blob/main/SECURITY.md).
+  - type: input
+    id: environment
+    attributes:
+      label: "Versi aplikasi dan Android / App and Android versions"
+      placeholder: "CalmFocus 1.0.0, Android 15"
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: "Apa yang Anda coba? / What did you try?"
+      description: "Sebutkan izin aktif dan browser jika relevan. Include relevant permissions and browser."
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: "Apa hasilnya? / What happened?"
+      description: "Apa yang membantu atau membingungkan? What helped or got in the way?"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Apa yang Anda harapkan? / What did you expect?"
